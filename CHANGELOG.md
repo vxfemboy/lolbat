@@ -2,6 +2,7 @@
 
 ## Features
 - Add `--lol` argument to apply rainbow colors to plain text, see #3386 (@vxfemboy)
+- Speed up `--lol` and keep one color phase per text span, see #1 (@yungSNAT)
 - Add build for windows/ARM64 platform. #3190 (@alcroito)
 
 - Add paging to `--list-themes`, see PR #3239 (@einfachIrgendwer0815)
