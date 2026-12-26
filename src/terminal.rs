@@ -46,67 +46,90 @@ pub fn to_ansi_color(color: highlighting::Color, true_color: bool) -> Option<nu_
     }
 }
 
-// Generate a rainbow color based on position and line number
-pub fn rainbow_color(position: usize, line_number: usize, true_color: bool) -> nu_ansi_term::Color {
-    let freq_h = 0.23;
-    let freq_v = 0.1;
+const PALETTE: [u8; 30] = [
+    39, 38, 44, 43, 49, 48, 84, 83, 119, 118, 154, 148, 184, 178, 214, 208, 209, 203, 204, 198,
+    199, 163, 164, 128, 129, 93, 99, 63, 69, 33,
+];
 
-    let offx = (std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        % 300) as f64
-        / 300.0;
-
-    if true_color {
-        // Use 24-bit RGB colors for true color terminals
-        let theta = position as f64 * freq_h / 5.0
-            + line_number as f64 * freq_v
-            + offx * std::f64::consts::PI;
-
-        let offset = 0.1;
-        let r = ((offset + (1.0 - offset) * (0.5 + 0.5 * (theta + 0.0).sin())) * 255.0) as u8;
-        let g = ((offset
-            + (1.0 - offset) * (0.5 + 0.5 * (theta + 2.0 * std::f64::consts::PI / 3.0).sin()))
-            * 255.0) as u8;
-        let b = ((offset
-            + (1.0 - offset) * (0.5 + 0.5 * (theta + 4.0 * std::f64::consts::PI / 3.0).sin()))
-            * 255.0) as u8;
-
-        nu_ansi_term::Color::Rgb(r, g, b)
-    } else {
-        // Use 256-color palette
-        let codes = [
-            39, 38, 44, 43, 49, 48, 84, 83, 119, 118, 154, 148, 184, 178, 214, 208, 209, 203, 204,
-            198, 199, 163, 164, 128, 129, 93, 99, 63, 69, 33,
-        ];
-
-        let ncc =
-            offx * codes.len() as f64 + position as f64 * freq_h + line_number as f64 * freq_v;
-        let index = ncc as usize % codes.len();
-
-        nu_ansi_term::Color::Fixed(codes[index])
+fn push_channel(output: &mut String, value: u8) {
+    if value >= 100 {
+        output.push(char::from(b'0' + value / 100));
     }
+    if value >= 10 {
+        output.push(char::from(b'0' + value / 10 % 10));
+    }
+    output.push(char::from(b'0' + value % 10));
 }
 
-// Process text character by character with rainbow colors
+fn push_rgb(output: &mut String, r: u8, g: u8, b: u8) {
+    output.push_str("\x1b[38;2;");
+    push_channel(output, r);
+    output.push(';');
+    push_channel(output, g);
+    output.push(';');
+    push_channel(output, b);
+    output.push('m');
+}
+
+fn push_rainbow_rgb(output: &mut String, theta: f64) {
+    let offset = 0.1;
+    let r = ((offset + (1.0 - offset) * (0.5 + 0.5 * (theta + 0.0).sin())) * 255.0) as u8;
+    let g = ((offset
+        + (1.0 - offset) * (0.5 + 0.5 * (theta + 2.0 * std::f64::consts::PI / 3.0).sin()))
+        * 255.0) as u8;
+    let b = ((offset
+        + (1.0 - offset) * (0.5 + 0.5 * (theta + 4.0 * std::f64::consts::PI / 3.0).sin()))
+        * 255.0) as u8;
+    push_rgb(output, r, g, b);
+}
+
+/// Paints each Unicode scalar using a single animation phase for this span.
 pub fn rainbow_text(
     text: &str,
     start_position: usize,
     line_number: usize,
     true_color: bool,
 ) -> String {
-    let mut result = String::new();
-
-    for (i, c) in text.chars().enumerate() {
-        let position = start_position + i;
-        let color = rainbow_color(position, line_number, true_color);
-
-        // Create a style with the rainbow color
-        let style = nu_ansi_term::Style::new().fg(color);
-        result.push_str(&style.paint(c.to_string()).to_string());
+    if text.is_empty() {
+        return String::new();
     }
+    let offx = (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        % 300) as f64
+        / 300.0;
+    rainbow_text_at(text, start_position, line_number, true_color, offx)
+}
 
+fn rainbow_text_at(
+    text: &str,
+    start_position: usize,
+    line_number: usize,
+    true_color: bool,
+    offx: f64,
+) -> String {
+    use std::sync::OnceLock;
+
+    static PREFIXES: OnceLock<[String; PALETTE.len()]> = OnceLock::new();
+    let prefixes = (!true_color)
+        .then(|| PREFIXES.get_or_init(|| PALETTE.map(|code| Fixed(code).prefix().to_string())));
+    // Longest foreground escape plus reset, excluding the scalar itself.
+    let overhead = if true_color { 23 } else { 15 };
+    let mut result = String::with_capacity(text.len() + text.chars().count() * overhead);
+    let vertical = line_number as f64 * 0.1;
+    for (i, c) in text.chars().enumerate() {
+        let horizontal = (start_position + i) as f64 * 0.23;
+        if let Some(prefixes) = prefixes {
+            let index = (offx * PALETTE.len() as f64 + horizontal + vertical) as usize;
+            result.push_str(&prefixes[index % PALETTE.len()]);
+        } else {
+            let theta = horizontal / 5.0 + vertical + offx * std::f64::consts::PI;
+            push_rainbow_rgb(&mut result, theta);
+        }
+        result.push(c);
+        result.push_str(nu_ansi_term::ansi::RESET);
+    }
     result
 }
 
@@ -143,4 +166,35 @@ pub fn as_terminal_escaped(
 
     style.background = background_color.and_then(|c| to_ansi_color(c, true_color));
     style.paint(text).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rgb_prefixes_match_ansi_term() {
+        for value in 0..=u8::MAX {
+            let mut prefix = String::new();
+            push_rgb(&mut prefix, value, 255 - value, value);
+            assert_eq!(prefix, Rgb(value, 255 - value, value).prefix().to_string());
+        }
+        assert_eq!(
+            rainbow_text_at("界", 0, 0, true, 0.0),
+            Rgb(140, 239, 40).paint("界").to_string()
+        );
+    }
+
+    #[test]
+    fn palette_tracks_scalars_and_wraps_at_a_fixed_phase() {
+        let text = "xß界🦀e\u{301}\x1b\t".repeat(20);
+        let mut expected = String::new();
+        for (i, c) in text.chars().enumerate() {
+            let index = (0.5 * 30.0 + (17 + i) as f64 * 0.23 + 7.0 * 0.1) as usize;
+            let color = Fixed(PALETTE[index % PALETTE.len()]);
+            expected.push_str(&color.paint(c.to_string()).to_string());
+        }
+        assert_eq!(rainbow_text_at(&text, 17, 7, false, 0.5), expected);
+        assert!(rainbow_text("", 17, 7, false).is_empty());
+    }
 }
